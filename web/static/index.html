@@ -9,10 +9,16 @@
     table { border-collapse: collapse; width: 100%; cursor: pointer }
     th, td { border: 1px solid #ddd; padding: 8px }
     th { background: #f0f0f0 }
-    tr:hover { background: #f9f9f9 }
+    tr:hover td, tr:hover th { background: #d7ebff }
+    tr.selected-row:hover td:not(.selected-cell) { background: #379dff
+    }
+    td.track-cell:hover:not(.selected-cell) { background: #c7e7ff }
+    tr:hover td.selected-cell,
+    tr.selected-row:hover td.selected-cell,
+    td.selected-cell:hover { background: #43d143 !important }
+    .selected-cell { background: #55f26b }
     .controls { margin-bottom: 8px }
-    .selected-cell { background: #6fff65 }
-    .selected-row { background: #81cdff }
+    .selected-row { background: #66b5ff }
     .status-text { font-size: 0.9em; color: #666 }
   </style>
 </head>
