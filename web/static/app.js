@@ -54,6 +54,12 @@ function loadLastPath() {
 
 document.getElementById('path').value = loadLastPath();
 
+/**
+ * updateSelectedCells
+ *
+ * Refresh the visual selected-cell state for every rendered track cell.
+ * This keeps the DOM synchronized with the `selectedCells` set.
+ */
 function updateSelectedCells() {
   document.querySelectorAll('.track-cell').forEach((cell) => {
     const cellKey = `${cell.closest('tr').dataset.path}::${cell.dataset.trackType}::${cell.dataset.trackName}`;
@@ -66,6 +72,16 @@ function updateSelectedCells() {
   });
 }
 
+/**
+ * selectColumn
+ *
+ * Toggle selection for all cells in the specified track column.
+ * If every matching cell is already selected, this clears the selection;
+ * otherwise it selects all matching cells.
+ *
+ * @param {string} type - Track type to select, e.g. 'audio' or 'subtitles'.
+ * @param {string} name - Track name or language label.
+ */
 function selectColumn(type, name) {
   const columnKeys = [];
 
@@ -87,6 +103,12 @@ function selectColumn(type, name) {
   updateSelectedCells();
 }
 
+/**
+ * selectAllRows
+ *
+ * Toggle selection for every rendered row in the file table.
+ * When all rows are selected, this clears the selection; otherwise it selects all.
+ */
 function selectAllRows() {
   const allPaths = currentFiles.map((file) => file.path);
   const allSelected = allPaths.length > 0 && allPaths.every((path) => selectedRows.has(path));
@@ -108,6 +130,15 @@ function selectAllRows() {
   });
 }
 
+/**
+ * setTopProgress
+ *
+ * Update and show the top progress bar and optional status text.
+ *
+ * @param {number} total - Total number of items to process.
+ * @param {number} current - Number of items completed so far.
+ * @param {string} statusText - Optional status text to display.
+ */
 function setTopProgress(total, current, statusText) {
   const pWrap = document.getElementById('progress');
   const pbar = document.getElementById('pbar');
@@ -123,10 +154,22 @@ function setTopProgress(total, current, statusText) {
   }
 }
 
+/**
+ * hideTopProgress
+ *
+ * Hide the top progress indicator when no operation is running.
+ */
 function hideTopProgress() {
   document.getElementById('progress').style.display = 'none';
 }
 
+/**
+ * setCancelButtonVisible
+ *
+ * Show or hide the scan/batch cancel button.
+ *
+ * @param {boolean} visible - True to display the cancel button.
+ */
 function setCancelButtonVisible(visible) {
   const btn = document.getElementById('btn-cancel');
 
@@ -137,6 +180,11 @@ function setCancelButtonVisible(visible) {
   btn.style.display = visible ? 'inline-block' : 'none';
 }
 
+/**
+ * resetCancel
+ *
+ * Reset cancellation state to allow a new scan or batch operation.
+ */
 function resetCancel() {
   cancelRequested = false;
   setCancelButtonVisible(true);
@@ -147,6 +195,13 @@ function resetCancel() {
   }
 }
 
+/**
+ * requestCancel
+ *
+ * Mark the current scan or batch operation as cancelled.
+ * The current in-flight request is allowed to complete, but no further
+ * queued operations will be started.
+ */
 function requestCancel() {
   cancelRequested = true;
 
