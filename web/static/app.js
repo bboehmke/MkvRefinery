@@ -53,6 +53,58 @@ function loadLastPath() {
 
 document.getElementById('path').value = loadLastPath();
 
+function updateSelectedCells() {
+  document.querySelectorAll('.track-cell').forEach((cell) => {
+    const cellKey = `${cell.closest('tr').dataset.path}::${cell.dataset.trackType}::${cell.dataset.trackName}`;
+
+    if (selectedCells.has(cellKey)) {
+      cell.classList.add('selected-cell');
+    } else {
+      cell.classList.remove('selected-cell');
+    }
+  });
+}
+
+function selectColumn(type, name) {
+  const columnKeys = [];
+
+  for (const file of currentFiles) {
+    if ((file.tracks || []).some((track) => track.type === type && track.name === name)) {
+      columnKeys.push(`${file.path}::${type}::${name}`);
+    }
+  }
+
+  const allSelected = columnKeys.length > 0 && columnKeys.every((key) => selectedCells.has(key));
+
+  if (allSelected) {
+    columnKeys.forEach((key) => selectedCells.delete(key));
+  } else {
+    columnKeys.forEach((key) => selectedCells.add(key));
+  }
+
+  selectedTrack = null;
+  updateSelectedCells();
+}
+
+function setTopProgress(total, current, statusText) {
+  const pWrap = document.getElementById('progress');
+  const pbar = document.getElementById('pbar');
+  const ptext = document.getElementById('ptext');
+
+  pbar.max = total;
+  pbar.value = current;
+  ptext.innerText = `${current} / ${total}`;
+  pWrap.style.display = 'block';
+
+  if (statusText) {
+    document.getElementById('status').innerText = statusText;
+  }
+}
+
+function hideTopProgress() {
+  document.getElementById('progress').style.display = 'none';
+}
+
 /**
  * scan
  *
@@ -194,11 +246,21 @@ function renderTable(files) {
   headerRow.appendChild(th('Title'));
 
   for (const name of colAudio) {
-    headerRow.appendChild(th(`A:${name}`));
+    const cell = th(`A:${name}`);
+    cell.dataset.trackType = 'audio';
+    cell.dataset.trackName = name;
+    cell.style.cursor = 'pointer';
+    cell.addEventListener('click', () => selectColumn('audio', name));
+    headerRow.appendChild(cell);
   }
 
   for (const name of colSubs) {
-    headerRow.appendChild(th(`S:${name}`));
+    const cell = th(`S:${name}`);
+    cell.dataset.trackType = 'subtitles';
+    cell.dataset.trackName = name;
+    cell.style.cursor = 'pointer';
+    cell.addEventListener('click', () => selectColumn('subtitles', name));
+    headerRow.appendChild(cell);
   }
 
   thead.appendChild(headerRow);
@@ -242,9 +304,8 @@ function buildRow(file, index) {
 
   titleCell.addEventListener('contextmenu', (event) => {
     event.preventDefault();
-    showTitleMenu(event.pageX, event.pageY, file.path, file.file);
+    showTitleMenu(event.pageX, event.pageY, file.path, file.file, file.title);
   });
-
   tr.appendChild(titleCell);
 
   for (const name of currentColAudio) {
@@ -517,20 +578,16 @@ function onCellClick(event, index, path, type, name) {
     return;
   }
 
-  selectedCells.clear();
-  selectedCells.add(key);
-  lastSelectedCell = { index, path, type, name };
-  selectedTrack = { type, name };
+  // Plain click toggles the clicked cell in the current selection.
+  if (selectedCells.has(key)) {
+    selectedCells.delete(key);
+  } else {
+    selectedCells.add(key);
+    lastSelectedCell = { index, path, type, name };
+  }
 
-  document.querySelectorAll('.track-cell').forEach((cell) => {
-    if (cell.dataset.trackType === type && cell.dataset.trackName === name) {
-      cell.classList.add('selected-cell');
-    } else {
-      cell.classList.remove('selected-cell');
-    }
-  });
-
-  onRowClick(event, index, path);
+  selectedTrack = null;
+  updateSelectedCells();
 }
 
 /**
@@ -607,8 +664,10 @@ document.addEventListener('click', () => {
  * Display the title context menu with both a prompt-based title entry and
  * a filename-to-title shortcut.
  */
-function showTitleMenu(x, y, path, fileName) {
+function showTitleMenu(x, y, path, fileName, currentTitle) {
   const menu = document.getElementById('title-menu');
+  const baseName = fileName.replace(/\.[^/.]+$/, '');
+  const promptValue = currentTitle || baseName;
 
   menu.style.left = `${x}px`;
   menu.style.top = `${y}px`;
@@ -616,7 +675,7 @@ function showTitleMenu(x, y, path, fileName) {
 
   document.getElementById('tm-title-file').onclick = async () => {
     menu.style.display = 'none';
-    const result = await fetchAction({ action: 'setTitle', path, title: '' });
+    const result = await fetchAction({ action: 'setTitle', path, title: baseName });
 
     if (!result.ok) {
       alert(`Title action failed: ${result.error || 'unknown'}`);
@@ -627,13 +686,13 @@ function showTitleMenu(x, y, path, fileName) {
 
   document.getElementById('tm-title-set').onclick = async () => {
     menu.style.display = 'none';
-    const title = prompt('Enter new title for this file (empty → filename):', fileName);
+    const title = prompt('Enter new title for this file:', promptValue);
 
     if (title === null) {
       return;
     }
 
-    const result = await fetchAction({ action: 'setTitle', path, title: title || '' });
+    const result = await fetchAction({ action: 'setTitle', path, title });
 
     if (!result.ok) {
       alert(`Title action failed: ${result.error || 'unknown'}`);
@@ -697,25 +756,16 @@ async function fetchAction(body) {
  * beginBatch / stepBatch / endBatch control the progress indicator shown while
  * batch operations execute.
  */
-const batchProgressDiv = document.getElementById('batch-progress');
-const batchPbar = document.getElementById('batch-pbar');
-const batchPtext = document.getElementById('batch-ptext');
-
 /**
  * beginBatch
  *
- * Show the batch progress indicator and freeze batch controls while
+ * Show the top progress bar and freeze batch controls while
  * a batch operation is running.
  *
  * @param {number} total - Total number of batch steps.
  */
 function beginBatch(total) {
-  if (batchProgressDiv) {
-    batchProgressDiv.style.display = 'block';
-    batchPbar.max = total;
-    batchPbar.value = 0;
-    batchPtext.innerText = `0 / ${total}`;
-  }
+  setTopProgress(total, 0, `Batch running: 0 / ${total}`);
 
   document.querySelectorAll('#batch-controls button').forEach((button) => {
     button.disabled = true;
@@ -725,28 +775,23 @@ function beginBatch(total) {
 /**
  * stepBatch
  *
- * Advance the batch progress indicator by one completed step.
+ * Advance the top progress bar by one completed step.
  *
  * @param {number} current - Number of completed tasks.
  * @param {number} total - Total number of tasks.
  */
 function stepBatch(current, total) {
-  if (batchProgressDiv) {
-    batchPbar.value = current;
-    batchPtext.innerText = `${current} / ${total}`;
-  }
+  setTopProgress(total, current, `Batch running: ${current} / ${total}`);
 }
 
 /**
  * endBatch
  *
- * Hide the batch progress indicator and re-enable the batch controls
+ * Hide the top progress bar and re-enable the batch controls
  * after a batch operation completes.
  */
 function endBatch() {
-  if (batchProgressDiv) {
-    batchProgressDiv.style.display = 'none';
-  }
+  hideTopProgress();
 
   document.querySelectorAll('#batch-controls button').forEach((button) => {
     button.disabled = false;
@@ -797,6 +842,7 @@ async function applyBatch(actionName, arg) {
 
   if (actionName === 'setTitle') {
     // Title updates apply to whole files, not individual track cells.
+    const useFilename = arg && arg.useFilename === true;
     const titleValue = arg && typeof arg.title === 'string' ? arg.title : '';
     let paths = [];
 
@@ -812,9 +858,15 @@ async function applyBatch(actionName, arg) {
     }
 
     for (const path of paths) {
+      const filename = path.split('/').pop() || path;
+      const baseName = filename.replace(/\.[^/.]+$/, '');
       tasks.push({
         path,
-        body: { action: 'setTitle', path, title: titleValue },
+        body: {
+          action: 'setTitle',
+          path,
+          title: useFilename ? baseName : titleValue,
+        },
       });
     }
   } else {
@@ -943,23 +995,9 @@ document.getElementById('btn-settitle').addEventListener('click', async () => {
     return;
   }
 
-  await applyBatch('setTitle', { title: '' });
+  await applyBatch('setTitle', { useFilename: true });
 });
 
-document.getElementById('btn-reorder').addEventListener('click', async () => {
-  if (selectedRows.size === 0) {
-    alert('Select rows first');
-    return;
-  }
-
-  const paths = Array.from(selectedRows);
-
-  for (const path of paths) {
-    await fetchAction({ action: 'reorder', path });
-  }
-
-  await refreshFiles(paths);
-});
 
 document.getElementById('scan').addEventListener('click', scan);
 
