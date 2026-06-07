@@ -420,7 +420,9 @@ function buildRow(file, index) {
     onRowClick(event, index, file.path);
   });
 
-  tr.appendChild(td(file.file));
+  const fileCell = td(file.file);
+  fileCell.title = file.path;
+  tr.appendChild(fileCell);
 
   const titleCell = document.createElement('td');
   titleCell.innerText = file.title || '';
