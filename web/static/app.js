@@ -86,6 +86,27 @@ function selectColumn(type, name) {
   updateSelectedCells();
 }
 
+function selectAllRows() {
+  const allPaths = currentFiles.map((file) => file.path);
+  const allSelected = allPaths.length > 0 && allPaths.every((path) => selectedRows.has(path));
+
+  if (allSelected) {
+    selectedRows.clear();
+  } else {
+    selectedRows = new Set(allPaths);
+  }
+
+  document.querySelectorAll('#files tbody tr').forEach((tr) => {
+    const filePath = tr.dataset.path;
+
+    if (filePath && selectedRows.has(filePath)) {
+      tr.classList.add('selected-row');
+    } else {
+      tr.classList.remove('selected-row');
+    }
+  });
+}
+
 function setTopProgress(total, current, statusText) {
   const pWrap = document.getElementById('progress');
   const pbar = document.getElementById('pbar');
@@ -242,8 +263,16 @@ function renderTable(files) {
   tbody.innerHTML = '';
 
   const headerRow = document.createElement('tr');
-  headerRow.appendChild(th('File'));
-  headerRow.appendChild(th('Title'));
+
+  const fileHeader = th('File');
+  fileHeader.style.cursor = 'pointer';
+  fileHeader.addEventListener('click', selectAllRows);
+  headerRow.appendChild(fileHeader);
+
+  const titleHeader = th('Title');
+  titleHeader.style.cursor = 'pointer';
+  titleHeader.addEventListener('click', selectAllRows);
+  headerRow.appendChild(titleHeader);
 
   for (const name of colAudio) {
     const cell = th(`A:${name}`);
