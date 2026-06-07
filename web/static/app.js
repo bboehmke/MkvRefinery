@@ -18,6 +18,7 @@ let currentColAudio = [];
 let currentColSubs = [];
 let lastSelectedIndex = null;
 let lastSelectedCell = null; // {idx,path,type,name}
+let cancelRequested = false;
 
 /**
  * saveLastPath
@@ -126,6 +127,37 @@ function hideTopProgress() {
   document.getElementById('progress').style.display = 'none';
 }
 
+function setCancelButtonVisible(visible) {
+  const btn = document.getElementById('btn-cancel');
+
+  if (!btn) {
+    return;
+  }
+
+  btn.style.display = visible ? 'inline-block' : 'none';
+}
+
+function resetCancel() {
+  cancelRequested = false;
+  setCancelButtonVisible(true);
+
+  const btn = document.getElementById('btn-cancel');
+  if (btn) {
+    btn.disabled = false;
+  }
+}
+
+function requestCancel() {
+  cancelRequested = true;
+
+  const btn = document.getElementById('btn-cancel');
+  if (btn) {
+    btn.disabled = true;
+  }
+
+  document.getElementById('status').innerText = 'Cancel requested; waiting for current operations to finish...';
+}
+
 /**
  * scan
  *
@@ -142,6 +174,12 @@ async function scan() {
     return;
   }
 
+  resetCancel();
+  const cancelBtn = document.getElementById('btn-cancel');
+  if (cancelBtn) {
+    cancelBtn.disabled = false;
+  }
+
   // Persist the last-used directory so the UI can restore it later.
   saveLastPath(path);
   document.getElementById('status').innerText = 'Gathering file list...';
@@ -154,6 +192,8 @@ async function scan() {
 
   const files = await response.json();
   const total = files.length;
+  const concurrencyInput = Number(document.getElementById('info-concurrency').value) || 5;
+  const maxConcurrency = Math.max(1, Math.min(concurrencyInput, 50));
 
   const pWrap = document.getElementById('progress');
   const pbar = document.getElementById('pbar');
@@ -180,10 +220,28 @@ async function scan() {
   lastSelectedIndex = null;
   lastSelectedCell = null;
 
-  for (let index = 0; index < files.length; index += 1) {
-    const filePath = files[index];
+  let nextIndex = 0;
+  let completed = 0;
+  const running = new Set();
+  let resolveDone;
 
-    // Fetch detailed metadata for each file so the table can render full info.
+  const allDone = new Promise((resolve) => {
+    resolveDone = resolve;
+  });
+
+  function checkCompletion() {
+    if (cancelRequested) {
+      if (running.size === 0) {
+        resolveDone();
+      }
+    } else if (completed >= total) {
+      resolveDone();
+    }
+  }
+
+  async function loadInfo(taskIndex) {
+    const filePath = files[taskIndex];
+
     try {
       const infoRes = await fetch('/api/info', {
         method: 'POST',
@@ -194,6 +252,7 @@ async function scan() {
       if (infoRes.ok) {
         const mi = await infoRes.json();
         mi._status = 'ok';
+        mi._index = taskIndex;
         currentFiles.push(mi);
       } else {
         const errorText = await infoRes.text();
@@ -204,6 +263,7 @@ async function scan() {
           tracks: [],
           _status: 'error',
           _error: errorText,
+          _index: taskIndex,
         });
       }
     } catch (error) {
@@ -214,15 +274,58 @@ async function scan() {
         tracks: [],
         _status: 'error',
         _error: String(error),
+        _index: taskIndex,
       });
     }
 
-    pbar.value = index + 1;
-    ptext.innerText = `${index + 1} / ${total}`;
-    renderTable(currentFiles);
+    completed += 1;
+    pbar.value = completed;
+    ptext.innerText = `${completed} / ${total}`;
+
+    const sorted = currentFiles.slice().sort((a, b) => a._index - b._index);
+    renderTable(sorted);
+    checkCompletion();
   }
 
-  document.getElementById('status').innerText = 'Done';
+  function scheduleNext() {
+    if (cancelRequested || nextIndex >= total) {
+      checkCompletion();
+      return;
+    }
+
+    const taskIndex = nextIndex;
+    nextIndex += 1;
+
+    const promise = loadInfo(taskIndex).finally(() => {
+      running.delete(promise);
+      if (!cancelRequested) {
+        scheduleNext();
+      } else {
+        checkCompletion();
+      }
+    });
+
+    running.add(promise);
+  }
+
+  if (total === 0) {
+    resolveDone();
+  } else {
+    const initial = Math.min(maxConcurrency, total);
+    for (let i = 0; i < initial; i += 1) {
+      scheduleNext();
+    }
+  }
+
+  await allDone;
+
+  if (cancelRequested) {
+    document.getElementById('status').innerText = `Scan cancelled after ${completed} of ${total} files.`;
+  } else {
+    document.getElementById('status').innerText = 'Done';
+  }
+
+  setCancelButtonVisible(false);
   document.getElementById('batch-controls').style.display = currentFiles.length ? 'block' : 'none';
 }
 
@@ -859,6 +962,7 @@ async function applySingleAction(act, path, track) {
  * column and selected rows.
  */
 async function applyBatch(actionName, arg) {
+  resetCancel();
   // Prepare the list of tasks that will be executed in batch.
   const tasks = [];
 
@@ -968,8 +1072,14 @@ async function applyBatch(actionName, arg) {
   // Execute all prepared batch tasks sequentially and show progress.
   beginBatch(tasks.length);
   const failed = [];
+  const processedPaths = [];
 
   for (let i = 0; i < tasks.length; i += 1) {
+    if (cancelRequested) {
+      document.getElementById('status').innerText = `Batch cancelled after ${i} of ${tasks.length} tasks.`;
+      break;
+    }
+
     const task = tasks[i];
 
     try {
@@ -982,13 +1092,18 @@ async function applyBatch(actionName, arg) {
       failed.push({ task, error: String(error) });
     }
 
+    processedPaths.push(task.path);
     stepBatch(i + 1, tasks.length);
   }
 
   endBatch();
 
-  const paths = Array.from(new Set(tasks.map((task) => task.path)));
-  await refreshFiles(paths);
+  setCancelButtonVisible(false);
+
+  const paths = Array.from(new Set(processedPaths));
+  if (paths.length) {
+    await refreshFiles(paths);
+  }
 
   if (failed.length) {
     alert(`Some operations failed: ${failed.length}`);
@@ -1017,9 +1132,11 @@ document.getElementById('btn-settitle').addEventListener('click', async () => {
     return;
   }
 
+  resetCancel();
   await applyBatch('setTitle', { useFilename: true });
 });
 
+document.getElementById('btn-cancel').addEventListener('click', requestCancel);
 
 document.getElementById('scan').addEventListener('click', scan);
 
