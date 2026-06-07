@@ -3,13 +3,17 @@
 package main
 
 import (
+	"embed"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"log"
 	"net/http"
 	"os"
 	"path/filepath"
 )
+
+var Version = "dev"
 
 type ListRequest struct {
 	Path string `json:"path"`
@@ -113,11 +117,20 @@ func apiAction(writer http.ResponseWriter, request *http.Request) {
 	json.NewEncoder(writer).Encode(response)
 }
 
+//go:embed web/*
+var web embed.FS
+
 func main() {
 	mux := http.NewServeMux()
 
+	// remove subdir from assets
+	sub, err := fs.Sub(web, "web")
+	if err != nil {
+		panic(err)
+	}
+
 	// Serve the web UI static files
-	mux.Handle("/", http.FileServer(http.Dir("web/static")))
+	mux.Handle("/", http.FileServer(http.FS(sub)))
 
 	// /api/list - return just the list of paths for progress-first scanning
 	mux.HandleFunc("/api/list", apiList)
