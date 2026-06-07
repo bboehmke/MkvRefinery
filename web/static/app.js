@@ -1,0 +1,992 @@
+/**
+ * MkvRefinery web UI script
+ *
+ * Implements a lightweight frontend that:
+ * - Performs a two-step scan (/api/list then /api/info) with progress display
+ * - Renders a table with one column per track (grouped by language/type)
+ * - Supports row selection (single, ctrl/cmd toggle, shift-range)
+ * - Supports cell selection (ctrl/cmd to pick arbitrary cells, shift-range within column)
+ * - Provides context menus on track cells and title cells
+ * - Batch operations with progress reporting
+ */
+
+let selectedRows = new Set();
+let selectedTrack = null; // {type, name}
+let selectedCells = new Set(); // keys: `${path}::${type}::${name}` for arbitrary cell selection
+let currentFiles = [];
+let currentColAudio = [];
+let currentColSubs = [];
+let lastSelectedIndex = null;
+let lastSelectedCell = null; // {idx,path,type,name}
+
+/**
+ * saveLastPath
+ *
+ * Remember the last scanned directory in local storage, if available.
+ * This allows the UI to restore the previous scan path on refresh.
+ *
+ * @param {string} path - Directory path to persist.
+ */
+function saveLastPath(path) {
+  try {
+    localStorage.setItem('mkv_last_dir', path);
+  } catch (e) {
+    // ignore storage failures when localStorage is unavailable or blocked
+  }
+}
+
+/**
+ * loadLastPath
+ *
+ * Read the previously saved scan path from local storage.
+ * Returns an empty string when storage is not available.
+ *
+ * @returns {string} previously stored path or empty string.
+ */
+function loadLastPath() {
+  try {
+    return localStorage.getItem('mkv_last_dir') || '';
+  } catch (e) {
+    return '';
+  }
+}
+
+document.getElementById('path').value = loadLastPath();
+
+/**
+ * scan
+ *
+ * Start a two-step scan for MKV files under the provided path.
+ * First request `/api/list` to build a file list and show progress.
+ * Then fetch metadata for each file via `/api/info` and rebuild the table.
+ */
+async function scan() {
+  const path = document.getElementById('path').value;
+
+  // Require a scan path before continuing.
+  if (!path) {
+    alert('enter path');
+    return;
+  }
+
+  // Persist the last-used directory so the UI can restore it later.
+  saveLastPath(path);
+  document.getElementById('status').innerText = 'Gathering file list...';
+
+  const response = await fetch('/api/list', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path }),
+  });
+
+  const files = await response.json();
+  const total = files.length;
+
+  const pWrap = document.getElementById('progress');
+  const pbar = document.getElementById('pbar');
+  const ptext = document.getElementById('ptext');
+
+  pbar.max = total;
+  pbar.value = 0;
+  ptext.innerText = `0 / ${total}`;
+
+  // Show or hide the scan progress indicator depending on whether files exist.
+  if (total > 0) {
+    pWrap.style.display = 'block';
+  } else {
+    pWrap.style.display = 'none';
+  }
+
+  document.getElementById('status').innerText = `Loading ${total} files...`;
+
+  // Reset selection and loaded metadata for a fresh scan.
+  selectedRows.clear();
+  selectedTrack = null;
+  selectedCells.clear();
+  currentFiles = [];
+  lastSelectedIndex = null;
+  lastSelectedCell = null;
+
+  for (let index = 0; index < files.length; index += 1) {
+    const filePath = files[index];
+
+    // Fetch detailed metadata for each file so the table can render full info.
+    try {
+      const infoRes = await fetch('/api/info', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: filePath }),
+      });
+
+      if (infoRes.ok) {
+        const mi = await infoRes.json();
+        mi._status = 'ok';
+        currentFiles.push(mi);
+      } else {
+        const errorText = await infoRes.text();
+        currentFiles.push({
+          path: filePath,
+          file: filePath.split('/').pop(),
+          title: '??',
+          tracks: [],
+          _status: 'error',
+          _error: errorText,
+        });
+      }
+    } catch (error) {
+      currentFiles.push({
+        path: filePath,
+        file: filePath.split('/').pop(),
+        title: '??',
+        tracks: [],
+        _status: 'error',
+        _error: String(error),
+      });
+    }
+
+    pbar.value = index + 1;
+    ptext.innerText = `${index + 1} / ${total}`;
+    renderTable(currentFiles);
+  }
+
+  document.getElementById('status').innerText = 'Done';
+  document.getElementById('batch-controls').style.display = currentFiles.length ? 'block' : 'none';
+}
+
+/**
+ * renderTable
+ *
+ * Build and display the entire table for the current file metadata list.
+ * This clears the previous table and re-creates the header and all rows.
+ */
+function renderTable(files) {
+  const colAudio = [];
+  const colSubs = [];
+
+  for (const file of files) {
+    for (const track of file.tracks || []) {
+      // Group unique column names per track type so the header remains stable.
+      if (track.type === 'audio') {
+        if (!colAudio.includes(track.name)) {
+          colAudio.push(track.name);
+        }
+      }
+
+      if (track.type === 'subtitles') {
+        if (!colSubs.includes(track.name)) {
+          colSubs.push(track.name);
+        }
+      }
+    }
+  }
+
+  currentColAudio = colAudio;
+  currentColSubs = colSubs;
+
+  const thead = document.querySelector('#files thead');
+  const tbody = document.querySelector('#files tbody');
+
+  thead.innerHTML = '';
+  tbody.innerHTML = '';
+
+  const headerRow = document.createElement('tr');
+  headerRow.appendChild(th('File'));
+  headerRow.appendChild(th('Title'));
+
+  for (const name of colAudio) {
+    headerRow.appendChild(th(`A:${name}`));
+  }
+
+  for (const name of colSubs) {
+    headerRow.appendChild(th(`S:${name}`));
+  }
+
+  thead.appendChild(headerRow);
+
+  for (let index = 0; index < files.length; index += 1) {
+    const file = files[index];
+    const row = buildRow(file, index);
+    tbody.appendChild(row);
+  }
+}
+
+/**
+ * buildRow
+ *
+ * Create a table row for a single file record. Attach row and cell event
+ * handlers so selection and context menus work correctly.
+ */
+function buildRow(file, index) {
+  const tr = document.createElement('tr');
+  tr.dataset.path = file.path;
+  tr.dataset.index = String(index);
+
+  // Attach row-wide selection behavior before any cells are added.
+  tr.addEventListener('click', (event) => {
+    onRowClick(event, index, file.path);
+  });
+
+  tr.appendChild(td(file.file));
+
+  const titleCell = document.createElement('td');
+  titleCell.innerText = file.title || '';
+
+  if (file._status === 'error') {
+    const errorNode = document.createElement('div');
+    errorNode.style.color = 'red';
+    errorNode.style.fontSize = '12px';
+    errorNode.innerText = file._error || 'error';
+    titleCell.appendChild(document.createElement('br'));
+    titleCell.appendChild(errorNode);
+  }
+
+  titleCell.addEventListener('contextmenu', (event) => {
+    event.preventDefault();
+    showTitleMenu(event.pageX, event.pageY, file.path, file.file);
+  });
+
+  tr.appendChild(titleCell);
+
+  for (const name of currentColAudio) {
+    const cell = document.createElement('td');
+    const track = (file.tracks || []).find(
+      (t) => t.type === 'audio' && t.name === name
+    );
+
+    if (track) {
+      // Render summary markers for default/forced state and show the track id.
+      cell.innerText = `${track.default ? 'X' : '_'}${track.forced ? '*' : ''} (${track.id})`;
+      cell.dataset.uid = String(track.uid || track.UID || track.uid);
+      cell.dataset.trackName = name;
+      cell.dataset.trackType = 'audio';
+      cell.classList.add('track-cell');
+
+      // Preserve existing selected-cell state when rebuilding rows.
+      const key = `${file.path}::audio::${name}`;
+      if (selectedCells.has(key)) {
+        cell.classList.add('selected-cell');
+      }
+
+      cell.addEventListener('click', (event) => {
+        event.stopPropagation();
+        onCellClick(event, index, file.path, 'audio', name);
+      });
+
+      cell.addEventListener('contextmenu', (event) => {
+        event.preventDefault();
+        showCellMenu(event.pageX, event.pageY, file.path, cell.dataset.uid);
+      });
+    }
+
+    tr.appendChild(cell);
+  }
+
+  for (const name of currentColSubs) {
+    const cell = document.createElement('td');
+    const track = (file.tracks || []).find(
+      (t) => t.type === 'subtitles' && t.name === name
+    );
+
+    if (track) {
+      cell.innerText = `${track.default ? 'X' : '_'}${track.forced ? '*' : ''} (${track.id})`;
+      cell.dataset.uid = String(track.uid || track.UID || track.uid);
+      cell.dataset.trackName = name;
+      cell.dataset.trackType = 'subtitles';
+      cell.classList.add('track-cell');
+
+      const key = `${file.path}::subtitles::${name}`;
+      if (selectedCells.has(key)) {
+        cell.classList.add('selected-cell');
+      }
+
+      cell.addEventListener('click', (event) => {
+        event.stopPropagation();
+        onCellClick(event, index, file.path, 'subtitles', name);
+      });
+
+      cell.addEventListener('contextmenu', (event) => {
+        event.preventDefault();
+        showCellMenu(event.pageX, event.pageY, file.path, cell.dataset.uid);
+      });
+    }
+
+    tr.appendChild(cell);
+  }
+
+  if (selectedRows.has(file.path)) {
+    tr.classList.add('selected-row');
+  } else {
+    tr.classList.remove('selected-row');
+  }
+
+  return tr;
+}
+
+/**
+ * updateFileInDOM
+ *
+ * Replace or append a single row in the DOM using fresh metadata.
+ * This preserves row and cell selection state.
+ */
+function updateFileInDOM(info) {
+  const index = currentFiles.findIndex((item) => item.path === info.path);
+
+  if (index >= 0) {
+    currentFiles[index] = info;
+  } else {
+    currentFiles.push(info);
+  }
+
+  const tbody = document.querySelector('#files tbody');
+  const oldRow = Array.from(tbody.children).find(
+    (tr) => tr.dataset && tr.dataset.path === info.path
+  );
+
+  // Rebuild the row from fresh metadata, keeping the same row index if possible.
+  const newRow = buildRow(info, index >= 0 ? index : 0);
+
+  if (oldRow) {
+    tbody.replaceChild(newRow, oldRow);
+  } else {
+    tbody.appendChild(newRow);
+  }
+}
+
+/**
+ * refreshFiles
+ *
+ * Fetch updated metadata for the provided file paths and update each DOM row.
+ */
+async function refreshFiles(paths) {
+  for (const path of paths) {
+    // Refresh a specific file row using the latest server metadata.
+    try {
+      const response = await fetch('/api/info', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path }),
+      });
+
+      if (response.ok) {
+        const info = await response.json();
+        info._status = 'ok';
+        updateFileInDOM(info);
+      } else {
+        const errorText = await response.text();
+        updateFileInDOM({
+          path,
+          file: path.split('/').pop(),
+          title: '??',
+          tracks: [],
+          _status: 'error',
+          _error: errorText,
+        });
+      }
+    } catch (error) {
+      updateFileInDOM({
+        path,
+        file: path.split('/').pop(),
+        title: '??',
+        tracks: [],
+        _status: 'error',
+        _error: String(error),
+      });
+    }
+  }
+}
+
+/**
+ * onRowClick
+ *
+ * Handle row selection behavior: single click, ctrl/cmd toggle, and shift-range.
+ */
+function onRowClick(event, index, path) {
+  const meta = event.ctrlKey || event.metaKey;
+  const shift = event.shiftKey;
+
+  // Shift-click extends the current selection range.
+  // Ctrl/Cmd-click toggles individual rows without clearing other selected rows.
+  // A plain click replaces the selection with the clicked row.
+  if (shift && lastSelectedIndex !== null) {
+    const start = Math.min(lastSelectedIndex, index);
+    const end = Math.max(lastSelectedIndex, index);
+
+    for (let i = start; i <= end; i += 1) {
+      const filePath = currentFiles[i] && currentFiles[i].path;
+
+      if (filePath) {
+        selectedRows.add(filePath);
+      }
+    }
+  } else if (meta) {
+    // Toggle the clicked row when CTRL/CMD is held.
+    if (selectedRows.has(path)) {
+      selectedRows.delete(path);
+    } else {
+      selectedRows.add(path);
+    }
+    lastSelectedIndex = index;
+  } else {
+    selectedRows.clear();
+    selectedRows.add(path);
+    lastSelectedIndex = index;
+  }
+
+  document.querySelectorAll('#files tbody tr').forEach((tr) => {
+    const filePath = tr.dataset.path;
+
+    if (filePath && selectedRows.has(filePath)) {
+      tr.classList.add('selected-row');
+    } else {
+      tr.classList.remove('selected-row');
+    }
+  });
+}
+
+/**
+ * onCellClick
+ *
+ * Handle cell selection logic.
+ *
+ * Ctrl/Cmd-click toggles a single cell.
+ * Shift-click selects a range in the same column.
+ * A plain click selects the current track column.
+ */
+function onCellClick(event, index, path, type, name) {
+  const meta = event.ctrlKey || event.metaKey;
+  const shift = event.shiftKey;
+  const key = `${path}::${type}::${name}`;
+
+  if (meta) {
+    // Ctrl/Cmd-click toggles an individual cell in the multi-select set.
+    // This allows building a custom selection across different files/tracks.
+    if (selectedCells.has(key)) {
+      selectedCells.delete(key);
+    } else {
+      selectedCells.add(key);
+    }
+
+    lastSelectedCell = { index, path, type, name };
+
+    document.querySelectorAll('.track-cell').forEach((cell) => {
+      const cellKey = `${cell.closest('tr').dataset.path}::${cell.dataset.trackType}::${cell.dataset.trackName}`;
+
+      if (selectedCells.has(cellKey)) {
+        cell.classList.add('selected-cell');
+      } else {
+        cell.classList.remove('selected-cell');
+      }
+    });
+
+    onRowClick(event, index, path);
+    return;
+  }
+
+  if (
+    shift &&
+    lastSelectedCell &&
+    lastSelectedCell.type === type &&
+    lastSelectedCell.name === name
+  ) {
+    // Shift-click within the same column selects a contiguous range of cells.
+    const start = Math.min(lastSelectedCell.index, index);
+    const end = Math.max(lastSelectedCell.index, index);
+
+    for (let i = start; i <= end; i += 1) {
+      const file = currentFiles[i];
+
+      if (!file) {
+        continue;
+      }
+
+      const cellKey = `${file.path}::${type}::${name}`;
+      selectedCells.add(cellKey);
+    }
+
+    document.querySelectorAll('.track-cell').forEach((cell) => {
+      const cellKey = `${cell.closest('tr').dataset.path}::${cell.dataset.trackType}::${cell.dataset.trackName}`;
+
+      if (selectedCells.has(cellKey)) {
+        cell.classList.add('selected-cell');
+      } else {
+        cell.classList.remove('selected-cell');
+      }
+    });
+
+    onRowClick(event, index, path);
+    return;
+  }
+
+  selectedCells.clear();
+  selectedCells.add(key);
+  lastSelectedCell = { index, path, type, name };
+  selectedTrack = { type, name };
+
+  document.querySelectorAll('.track-cell').forEach((cell) => {
+    if (cell.dataset.trackType === type && cell.dataset.trackName === name) {
+      cell.classList.add('selected-cell');
+    } else {
+      cell.classList.remove('selected-cell');
+    }
+  });
+
+  onRowClick(event, index, path);
+}
+
+/**
+ * selectTrack
+ *
+ * Select an entire track column for batch operations and clear arbitrary
+ * cell selection state.
+ */
+function selectTrack(type, name) {
+  selectedCells.clear();
+  selectedTrack = { type, name };
+
+  document.querySelectorAll('.track-cell').forEach((cell) => {
+    if (cell.dataset.trackType === type && cell.dataset.trackName === name) {
+      cell.classList.add('selected-cell');
+    } else {
+      cell.classList.remove('selected-cell');
+    }
+  });
+}
+
+/**
+ * showCellMenu
+ *
+ * Display the context menu for a track cell at the requested position.
+ */
+function showCellMenu(x, y, path, uid) {
+  const menu = document.getElementById('cell-menu');
+
+  menu.style.left = `${x}px`;
+  menu.style.top = `${y}px`;
+  menu.style.display = 'block';
+
+  const setAction = async (actionName, enabled) => {
+    menu.style.display = 'none';
+    const body = {
+      action: actionName,
+      path,
+      uid: String(uid),
+      enabled,
+    };
+
+    const result = await fetchAction(body);
+
+    if (!result.ok) {
+      alert(`Action failed: ${result.error || 'unknown'}`);
+    } else {
+      await refreshFiles([path]);
+    }
+  };
+
+  document.getElementById('cm-enable-default').onclick = () => setAction('setDefault', true);
+  document.getElementById('cm-disable-default').onclick = () => setAction('setDefault', false);
+  document.getElementById('cm-enable-forced').onclick = () => setAction('setForced', true);
+  document.getElementById('cm-disable-forced').onclick = () => setAction('setForced', false);
+}
+
+document.addEventListener('click', () => {
+  const cellMenu = document.getElementById('cell-menu');
+  const titleMenu = document.getElementById('title-menu');
+
+  if (cellMenu) {
+    cellMenu.style.display = 'none';
+  }
+
+  if (titleMenu) {
+    titleMenu.style.display = 'none';
+  }
+});
+
+/**
+ * showTitleMenu
+ *
+ * Display the title context menu with both a prompt-based title entry and
+ * a filename-to-title shortcut.
+ */
+function showTitleMenu(x, y, path, fileName) {
+  const menu = document.getElementById('title-menu');
+
+  menu.style.left = `${x}px`;
+  menu.style.top = `${y}px`;
+  menu.style.display = 'block';
+
+  document.getElementById('tm-title-file').onclick = async () => {
+    menu.style.display = 'none';
+    const result = await fetchAction({ action: 'setTitle', path, title: '' });
+
+    if (!result.ok) {
+      alert(`Title action failed: ${result.error || 'unknown'}`);
+    } else {
+      await refreshFiles([path]);
+    }
+  };
+
+  document.getElementById('tm-title-set').onclick = async () => {
+    menu.style.display = 'none';
+    const title = prompt('Enter new title for this file (empty → filename):', fileName);
+
+    if (title === null) {
+      return;
+    }
+
+    const result = await fetchAction({ action: 'setTitle', path, title: title || '' });
+
+    if (!result.ok) {
+      alert(`Title action failed: ${result.error || 'unknown'}`);
+    } else {
+      await refreshFiles([path]);
+    }
+  };
+}
+
+/**
+ * setNoSelect
+ *
+ * Toggle the UI helper class used to disable text selection while
+ * the user is holding modifier keys during multi-select operations.
+ *
+ * @param {boolean} enabled - True to disable text selection.
+ */
+function setNoSelect(enabled) {
+  if (enabled) {
+    document.body.classList.add('noselect');
+  } else {
+    document.body.classList.remove('noselect');
+  }
+}
+
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Shift' || event.key === 'Control' || event.key === 'Meta') {
+    setNoSelect(true);
+  }
+});
+
+document.addEventListener('keyup', (event) => {
+  if (event.key === 'Shift' || event.key === 'Control' || event.key === 'Meta') {
+    setNoSelect(false);
+  }
+});
+
+window.addEventListener('blur', () => {
+  setNoSelect(false);
+});
+
+/**
+ * fetchAction
+ *
+ * Call the server `/api/action` endpoint with a JSON body and return the parsed
+ * JSON response.
+ */
+async function fetchAction(body) {
+  const response = await fetch('/api/action', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+
+  return response.json();
+}
+
+/**
+ * Batch progress helpers
+ *
+ * beginBatch / stepBatch / endBatch control the progress indicator shown while
+ * batch operations execute.
+ */
+const batchProgressDiv = document.getElementById('batch-progress');
+const batchPbar = document.getElementById('batch-pbar');
+const batchPtext = document.getElementById('batch-ptext');
+
+/**
+ * beginBatch
+ *
+ * Show the batch progress indicator and freeze batch controls while
+ * a batch operation is running.
+ *
+ * @param {number} total - Total number of batch steps.
+ */
+function beginBatch(total) {
+  if (batchProgressDiv) {
+    batchProgressDiv.style.display = 'block';
+    batchPbar.max = total;
+    batchPbar.value = 0;
+    batchPtext.innerText = `0 / ${total}`;
+  }
+
+  document.querySelectorAll('#batch-controls button').forEach((button) => {
+    button.disabled = true;
+  });
+}
+
+/**
+ * stepBatch
+ *
+ * Advance the batch progress indicator by one completed step.
+ *
+ * @param {number} current - Number of completed tasks.
+ * @param {number} total - Total number of tasks.
+ */
+function stepBatch(current, total) {
+  if (batchProgressDiv) {
+    batchPbar.value = current;
+    batchPtext.innerText = `${current} / ${total}`;
+  }
+}
+
+/**
+ * endBatch
+ *
+ * Hide the batch progress indicator and re-enable the batch controls
+ * after a batch operation completes.
+ */
+function endBatch() {
+  if (batchProgressDiv) {
+    batchProgressDiv.style.display = 'none';
+  }
+
+  document.querySelectorAll('#batch-controls button').forEach((button) => {
+    button.disabled = false;
+  });
+}
+
+/**
+ * applySingleAction
+ *
+ * Apply a single action to one target and refresh the affected row.
+ */
+async function applySingleAction(act, path, track) {
+  const body = { action: act, path };
+
+  if (track) {
+    body.uid = String(track.uid);
+    body.enabled = !track.default;
+  }
+
+  if (act === 'setTitle') {
+    const title = prompt('Enter new title (empty → file base):');
+
+    if (title === null) {
+      return;
+    }
+
+    body.title = title || '';
+  }
+
+  const result = await fetchAction(body);
+
+  if (!result.ok) {
+    alert(`Action failed: ${result.error || 'unknown'}`);
+  } else {
+    await refreshFiles([path]);
+  }
+}
+
+/**
+ * applyBatch
+ *
+ * Execute a batch of operations either on selected cells or on a selected
+ * column and selected rows.
+ */
+async function applyBatch(actionName, arg) {
+  // Prepare the list of tasks that will be executed in batch.
+  const tasks = [];
+
+  if (actionName === 'setTitle') {
+    // Title updates apply to whole files, not individual track cells.
+    const titleValue = arg && typeof arg.title === 'string' ? arg.title : '';
+    let paths = [];
+
+    if (selectedCells.size > 0) {
+      paths = Array.from(new Set(Array.from(selectedCells).map((key) => key.split('::')[0])));
+    } else {
+      paths = Array.from(selectedRows);
+    }
+
+    if (paths.length === 0) {
+      alert('Select rows to apply the batch operation.');
+      return;
+    }
+
+    for (const path of paths) {
+      tasks.push({
+        path,
+        body: { action: 'setTitle', path, title: titleValue },
+      });
+    }
+  } else {
+    // Track state changes can be applied either by explicit per-cell selection
+    // or by selecting a whole column and a set of rows.
+    if (selectedCells.size > 0) {
+      for (const key of selectedCells) {
+        const [path, type, name] = key.split('::');
+        const file = currentFiles.find((item) => item.path === path);
+
+        if (!file) {
+          continue;
+        }
+
+        const track = (file.tracks || []).find(
+          (t) => t.type === type && t.name === name
+        );
+
+        if (!track) {
+          continue;
+        }
+
+        tasks.push({
+          path,
+          body: {
+            action: actionName,
+            path,
+            uid: String(track.uid || track.UID || track.uid),
+            enabled: Boolean(arg),
+          },
+        });
+      }
+    } else {
+      if (!selectedTrack) {
+        alert('Select a track column first by clicking a track cell.');
+        return;
+      }
+
+      if (selectedRows.size === 0) {
+        alert('Select rows to apply the batch operation.');
+        return;
+      }
+
+      for (const path of selectedRows) {
+        const file = currentFiles.find((item) => item.path === path);
+
+        if (!file) {
+          continue;
+        }
+
+        const track = (file.tracks || []).find(
+          (t) => t.type === selectedTrack.type && t.name === selectedTrack.name
+        );
+
+        if (!track) {
+          continue;
+        }
+
+        tasks.push({
+          path,
+          body: {
+            action: actionName,
+            path,
+            uid: String(track.uid || track.UID || track.uid),
+            enabled: Boolean(arg),
+          },
+        });
+      }
+    }
+  }
+
+  if (tasks.length === 0) {
+    alert('No jobs to run.');
+    return;
+  }
+
+  // Execute all prepared batch tasks sequentially and show progress.
+  beginBatch(tasks.length);
+  const failed = [];
+
+  for (let i = 0; i < tasks.length; i += 1) {
+    const task = tasks[i];
+
+    try {
+      const result = await fetchAction(task.body);
+
+      if (!result.ok) {
+        failed.push({ task, error: result.error });
+      }
+    } catch (error) {
+      failed.push({ task, error: String(error) });
+    }
+
+    stepBatch(i + 1, tasks.length);
+  }
+
+  endBatch();
+
+  const paths = Array.from(new Set(tasks.map((task) => task.path)));
+  await refreshFiles(paths);
+
+  if (failed.length) {
+    alert(`Some operations failed: ${failed.length}`);
+  }
+}
+
+document.getElementById('btn-enable-default').addEventListener('click', () => {
+  applyBatch('setDefault', true);
+});
+
+document.getElementById('btn-disable-default').addEventListener('click', () => {
+  applyBatch('setDefault', false);
+});
+
+document.getElementById('btn-enable-forced').addEventListener('click', () => {
+  applyBatch('setForced', true);
+});
+
+document.getElementById('btn-disable-forced').addEventListener('click', () => {
+  applyBatch('setForced', false);
+});
+
+document.getElementById('btn-settitle').addEventListener('click', async () => {
+  if (selectedRows.size === 0) {
+    alert('Select rows first');
+    return;
+  }
+
+  await applyBatch('setTitle', { title: '' });
+});
+
+document.getElementById('btn-reorder').addEventListener('click', async () => {
+  if (selectedRows.size === 0) {
+    alert('Select rows first');
+    return;
+  }
+
+  const paths = Array.from(selectedRows);
+
+  for (const path of paths) {
+    await fetchAction({ action: 'reorder', path });
+  }
+
+  await refreshFiles(paths);
+});
+
+document.getElementById('scan').addEventListener('click', scan);
+
+/**
+ * th
+ *
+ * Create a table header cell with the specified text content.
+ *
+ * @param {string} text - Header text.
+ * @returns {HTMLTableCellElement}
+ */
+function th(text) {
+  const element = document.createElement('th');
+  element.innerText = text;
+  return element;
+}
+
+/**
+ * td
+ *
+ * Create a table cell with the specified text content.
+ *
+ * @param {string} text - Cell text.
+ * @returns {HTMLTableCellElement}
+ */
+function td(text) {
+  const element = document.createElement('td');
+  element.innerText = text;
+  return element;
+}
