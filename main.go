@@ -6,6 +6,7 @@ import (
 	"embed"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log"
 	"net/http"
@@ -13,7 +14,7 @@ import (
 	"path/filepath"
 )
 
-var Version = "dev"
+var version = "0.0.0-dev"
 
 type ListRequest struct {
 	Path string `json:"path"`
@@ -121,6 +122,8 @@ func apiAction(writer http.ResponseWriter, request *http.Request) {
 var web embed.FS
 
 func main() {
+	fmt.Printf("MkvRefinery %s\n", version)
+
 	mux := http.NewServeMux()
 
 	// remove subdir from assets
@@ -140,6 +143,11 @@ func main() {
 
 	// /api/action - generic action endpoint for mkvpropedit/mkvmerge operations
 	mux.HandleFunc("/api/action", apiAction)
+
+	// /api/version - returns the current version of the server
+	mux.HandleFunc("/api/version", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(version))
+	})
 
 	log.Println("Starting server on :8080")
 	log.Fatal(http.ListenAndServe(":8080", mux))

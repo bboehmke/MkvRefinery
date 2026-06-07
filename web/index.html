@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8" />
-  <title>MkvRefinery (Web)</title>
+  <title>MkvRefinery</title>
   <style>
     body { font-family: Arial, sans-serif; padding: 16px }
     .noselect { user-select: none; -webkit-user-select: none; -moz-user-select: none }
@@ -23,7 +23,10 @@
   </style>
 </head>
 <body>
-  <h1>MkvRefinery (Web)</h1>
+  <div style="display:flex; align-items:center; gap:12px; margin-bottom:8px;">
+    <h1 style="margin:0">MkvRefinery</h1>
+    <span id="version" style="font-size:0.95em; color:#666;">Loading version…</span>
+  </div>
   <div class="controls">
     <input id="path" placeholder="/path/to/mkv/folder" style="width:300px" />
     <label for="info-concurrency" style="margin-left:8px">Info workers:</label>

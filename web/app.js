@@ -1014,6 +1014,31 @@ async function fetchAction(body) {
 }
 
 /**
+ * fetchVersion
+ *
+ * Load the current server version from /api/version and display it in the UI.
+ */
+async function fetchVersion() {
+  const el = document.getElementById('version');
+  if (!el) {
+    return;
+  }
+
+  try {
+    const response = await fetch('/api/version');
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
+
+    const version = (await response.text()).trim();
+    el.innerText = version ? `${version}` : 'version unknown';
+  } catch (error) {
+    el.innerText = 'version unavailable';
+    console.warn('Failed to load version:', error);
+  }
+}
+
+/**
  * Batch progress helpers
  *
  * beginBatch / stepBatch / endBatch control the progress indicator shown while
@@ -1278,6 +1303,8 @@ document.getElementById('btn-cancel').addEventListener('click', requestCancel);
 document.getElementById('btn-clear-log').addEventListener('click', clearActionLog);
 
 document.getElementById('scan').addEventListener('click', scan);
+
+fetchVersion();
 
 /**
  * th
