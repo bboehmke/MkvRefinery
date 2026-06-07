@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 )
 
@@ -18,7 +17,7 @@ import (
 // Fields mirror the subset of properties produced by `mkvmerge -J`.
 type Track struct {
 	ID       int    `json:"id"`
-	UID      uint64 `json:"uid"`
+	UID      string `json:"uid"`
 	Name     string `json:"name"`
 	Default  bool   `json:"default"`
 	Forced   bool   `json:"forced"`
@@ -91,14 +90,13 @@ func LoadMkv(path string) (MkvInfo, error) {
 					if u, ok := prop["uid"]; ok {
 						switch uu := u.(type) {
 						case json.Number:
-							v, _ := uu.String(), ""
-							v64, _ := strconv.ParseUint(v, 10, 64)
-							t.UID = v64
+							t.UID = uu.String()
 						case float64:
-							t.UID = uint64(uu)
+							// This fallback is only used when the JSON decoder provides a float.
+							// It should not be relied upon for very large track UIDs.
+							t.UID = fmt.Sprintf("%.0f", uu)
 						case string:
-							v64, _ := strconv.ParseUint(uu, 10, 64)
-							t.UID = v64
+							t.UID = uu
 						}
 					}
 					if df, ok := prop["default_track"].(bool); ok {
@@ -283,6 +281,9 @@ func runSimple(command string, args ...string) error {
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
 	if err := cmd.Run(); err != nil {
+		if stderr.Len() == 0 && stdout.Len() > 0 {
+			return fmt.Errorf("%s", stdout.String())
+		}
 		return fmt.Errorf("%s", stderr.String())
 	}
 	return nil
