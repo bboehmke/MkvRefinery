@@ -214,6 +214,75 @@ function requestCancel() {
 }
 
 /**
+ * getActionDescription
+ *
+ * Build a compact description string for an action request body.
+ *
+ * @param {object} body - Action payload.
+ * @returns {string} description suitable for logging.
+ */
+function getActionDescription(body) {
+  const parts = [`action=${body.action}`, `path=${body.path}`];
+
+  if (body.uid !== undefined) {
+    parts.push(`uid=${body.uid}`);
+  }
+
+  if (body.title !== undefined) {
+    parts.push(`title=${JSON.stringify(body.title)}`);
+  }
+
+  if (body.enabled !== undefined) {
+    parts.push(`enabled=${body.enabled}`);
+  }
+
+  return parts.join(' ');
+}
+
+/**
+ * logAction
+ *
+ * Append a message to the action log UI.
+ *
+ * @param {string} message - Message to display.
+ * @param {string} [type='info'] - Log type: 'info', 'warning', or 'error'.
+ */
+function logAction(message, type = 'info') {
+  const log = document.getElementById('action-log');
+  if (!log) {
+    return;
+  }
+
+  const entry = document.createElement('div');
+  entry.innerText = message;
+  entry.style.marginBottom = '4px';
+  entry.style.whiteSpace = 'pre-wrap';
+
+  if (type === 'error') {
+    entry.style.color = '#b00';
+  } else if (type === 'warning') {
+    entry.style.color = '#b57900';
+  } else {
+    entry.style.color = '#333';
+  }
+
+  log.appendChild(entry);
+  log.scrollTop = log.scrollHeight;
+}
+
+/**
+ * clearActionLog
+ *
+ * Remove all existing entries from the action log UI.
+ */
+function clearActionLog() {
+  const log = document.getElementById('action-log');
+  if (log) {
+    log.innerHTML = '';
+  }
+}
+
+/**
  * scan
  *
  * Start a two-step scan for MKV files under the provided path.
@@ -923,13 +992,25 @@ window.addEventListener('blur', () => {
  * JSON response.
  */
 async function fetchAction(body) {
-  const response = await fetch('/api/action', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
+  const requestDesc = getActionDescription(body);
 
-  return response.json();
+  try {
+    const response = await fetch('/api/action', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+
+    const result = await response.json();
+    const message = `${requestDesc}: ${result.ok ? 'OK' : `ERROR ${result.error || 'unknown'}`}`;
+
+    logAction(message, result.ok ? 'info' : 'error');
+    return result;
+  } catch (error) {
+    const message = `${requestDesc}: ERROR ${String(error)}`;
+    logAction(message, 'error');
+    return { ok: false, error: String(error) };
+  }
 }
 
 /**
@@ -1194,6 +1275,7 @@ document.getElementById('btn-settitle').addEventListener('click', async () => {
 });
 
 document.getElementById('btn-cancel').addEventListener('click', requestCancel);
+document.getElementById('btn-clear-log').addEventListener('click', clearActionLog);
 
 document.getElementById('scan').addEventListener('click', scan);
 
