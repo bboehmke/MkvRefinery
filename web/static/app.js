@@ -491,12 +491,10 @@ async function refreshFiles(paths) {
  * Handle row selection behavior: single click, ctrl/cmd toggle, and shift-range.
  */
 function onRowClick(event, index, path) {
-  const meta = event.ctrlKey || event.metaKey;
   const shift = event.shiftKey;
 
   // Shift-click extends the current selection range.
-  // Ctrl/Cmd-click toggles individual rows without clearing other selected rows.
-  // A plain click replaces the selection with the clicked row.
+  // A plain click toggles the clicked row without clearing other selections.
   if (shift && lastSelectedIndex !== null) {
     const start = Math.min(lastSelectedIndex, index);
     const end = Math.max(lastSelectedIndex, index);
@@ -508,17 +506,12 @@ function onRowClick(event, index, path) {
         selectedRows.add(filePath);
       }
     }
-  } else if (meta) {
-    // Toggle the clicked row when CTRL/CMD is held.
+  } else {
     if (selectedRows.has(path)) {
       selectedRows.delete(path);
     } else {
       selectedRows.add(path);
     }
-    lastSelectedIndex = index;
-  } else {
-    selectedRows.clear();
-    selectedRows.add(path);
     lastSelectedIndex = index;
   }
 
